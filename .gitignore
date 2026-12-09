@@ -1,0 +1,9 @@
+# Gebaute Datei (wird mit Build-LastWarMulti.ps1 erzeugt)
+LastWarMulti.exe
+
+# Persoenliche Einstellungen und Protokolle
+LastWarMulti.ini
+logs/
+
+# Spiel-Icon wird beim Bauen aus der lokalen Last-War-Installation kopiert
+src/app.ico
