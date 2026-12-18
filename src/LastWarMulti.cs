@@ -29,16 +29,24 @@ namespace LastWarMulti
             bool created;
             using (var gui = new Mutex(true, "LastWarMultiLauncherGui", out created))
             {
-                if (!created) return 0; // Launcher ist schon offen
+                if (!created)
+                {
+                    // Launcher laeuft schon (evtl. versteckt im Infobereich): Fenster dort hervorholen.
+                    try { using (var ev = EventWaitHandle.OpenExisting(MainForm.ShowEventName)) ev.Set(); } catch { }
+                    return 0;
+                }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 List<int> start = null;
-                if (args.Length >= 2 && args[0] == "--start")
+                bool tray = false;
+                for (int i = 0; i < args.Length; i++)
                 {
-                    start = new List<int>();
-                    for (int i = 1; i < args.Length; i++) { int n; if (int.TryParse(args[i], out n)) start.Add(n); }
+                    int n;
+                    if (args[i] == "--tray") tray = true;
+                    else if (args[i] == "--start") start = new List<int>();
+                    else if (start != null && int.TryParse(args[i], out n)) start.Add(n);
                 }
-                Application.Run(new MainForm(start));
+                Application.Run(new MainForm(start, tray));
             }
             return 0;
         }
@@ -335,13 +343,17 @@ namespace LastWarMulti
                         string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
                         int n;
                         if (k == "Count" && int.TryParse(v, out n)) c.Count = Math.Max(1, Math.Min(Accounts.Max, n));
-                        else if (k == "Columns" && int.TryParse(v, out n)) c.Columns = Math.Max(1, Math.Min(6, n));
+                        else if (k == "Columns" && int.TryParse(v, out n)) c.ColumnsP[0] = Math.Max(1, Math.Min(6, n));
+                        else if (k == "EventColumns" && int.TryParse(v, out n)) c.ColumnsP[1] = Math.Max(1, Math.Min(6, n));
+                        else if (k == "Event") c.Event = v == "1";
+                        else if (k.StartsWith("EventSlot") && int.TryParse(k.Substring(9), out n) && n >= 1 && n <= Accounts.Max)
+                        { int s; if (int.TryParse(v, out s)) c.SlotsP[1][n] = Math.Max(0, Math.Min(6, s)); }
                         else if (k == "Monitor" && int.TryParse(v, out n)) c.Monitor = Math.Max(0, n);
                         else if (k == "AutoArrange") c.AutoArrange = v == "1";
                         else if (k == "Overlap" && int.TryParse(v, out n)) c.Overlap = Math.Max(0, Math.Min(20, n));
                         else if (k.StartsWith("Name") && int.TryParse(k.Substring(4), out n) && n >= 1 && n <= Accounts.Max) c.Names[n] = v;
                         else if (k.StartsWith("Slot") && int.TryParse(k.Substring(4), out n) && n >= 1 && n <= Accounts.Max)
-                        { int s; if (int.TryParse(v, out s)) c.Slots[n] = Math.Max(0, Math.Min(6, s)); }
+                        { int s; if (int.TryParse(v, out s)) c.SlotsP[0][n] = Math.Max(0, Math.Min(6, s)); }
                     }
             }
             catch { }
@@ -351,21 +363,31 @@ namespace LastWarMulti
         // Fenster-Anordnung: Bildschirm in Columns Spalten; Slots[n] = Spalte (1..Columns) oder 0 = nicht anordnen.
         // Standard: links frei (Browser), Account 1 Mitte, Account 2 rechts.
         // Overlap 3: Windows 11 macht den 1-px-Rand ohne Randfarbe durchsichtig; erst ab 3 px Ueberlappung scheint nichts mehr durch.
-        public int Columns = 3, Monitor = 0, Overlap = 3;
-        public bool AutoArrange = true;
-        public int[] Slots = { 0, 2, 3, 3, 2, 3, 2 };
+        // Zwei Anordnungen: [0] normal (3 Spalten, links Browser), [1] Event (2 Spalten, mehr Platz je Spiel).
+        public int Monitor = 0, Overlap = 3;
+        public bool AutoArrange = true, Event;
+        public readonly int[] ColumnsP = { 3, 2 };
+        public readonly int[][] SlotsP = { new[] { 0, 2, 3, 3, 2, 3, 2 }, new[] { 0, 1, 2, 2, 1, 2, 1 } };
+        int P { get { return Event ? 1 : 0; } }
+        public int Columns { get { return ColumnsP[P]; } set { ColumnsP[P] = value; } }
+        public int[] Slots { get { return SlotsP[P]; } }
 
         public int SlotFor(int n) { return Slots[n] == 0 ? 0 : Math.Min(Slots[n], Columns); }
+
+        public static string ColText(int c) { return c == 1 ? "1 Spalte" : c + " Spalten"; }
 
         public void Save()
         {
             var sb = new StringBuilder();
             sb.AppendLine("Count=" + Count);
-            sb.AppendLine("Columns=" + Columns);
+            sb.AppendLine("Event=" + (Event ? "1" : "0"));
+            sb.AppendLine("Columns=" + ColumnsP[0]);
+            sb.AppendLine("EventColumns=" + ColumnsP[1]);
             sb.AppendLine("Monitor=" + Monitor);
             sb.AppendLine("AutoArrange=" + (AutoArrange ? "1" : "0"));
             sb.AppendLine("Overlap=" + Overlap);
-            for (int n = 1; n <= Accounts.Max; n++) sb.AppendLine("Slot" + n + "=" + Slots[n]);
+            for (int n = 1; n <= Accounts.Max; n++) sb.AppendLine("Slot" + n + "=" + SlotsP[0][n]);
+            for (int n = 1; n <= Accounts.Max; n++) sb.AppendLine("EventSlot" + n + "=" + SlotsP[1][n]);
             for (int n = 1; n <= Accounts.Max; n++)
                 if (!string.IsNullOrEmpty(Names[n])) sb.AppendLine("Name" + n + "=" + Names[n]);
             try { File.WriteAllText(Paths.ConfigFile, sb.ToString(), Encoding.UTF8); } catch { }
@@ -613,6 +635,58 @@ namespace LastWarMulti
         }
     }
 
+    // Dunkles Kontextmenue fuer den Infobereich
+    class DarkMenuColors : ProfessionalColorTable
+    {
+        static readonly Color Line = Color.FromArgb(50, 54, 66);
+        public override Color ToolStripDropDownBackground { get { return Theme.Card; } }
+        public override Color ImageMarginGradientBegin { get { return Theme.Card; } }
+        public override Color ImageMarginGradientMiddle { get { return Theme.Card; } }
+        public override Color ImageMarginGradientEnd { get { return Theme.Card; } }
+        public override Color MenuBorder { get { return Line; } }
+        public override Color MenuItemBorder { get { return Theme.CardHover; } }
+        public override Color MenuItemSelected { get { return Color.FromArgb(44, 49, 61); } }
+        public override Color MenuItemSelectedGradientBegin { get { return MenuItemSelected; } }
+        public override Color MenuItemSelectedGradientEnd { get { return MenuItemSelected; } }
+        public override Color MenuItemPressedGradientBegin { get { return MenuItemSelected; } }
+        public override Color MenuItemPressedGradientEnd { get { return MenuItemSelected; } }
+        public override Color SeparatorDark { get { return Line; } }
+        public override Color SeparatorLight { get { return Theme.Card; } }
+        public override Color CheckBackground { get { return Theme.Card; } }
+        public override Color CheckSelectedBackground { get { return MenuItemSelected; } }
+        public override Color CheckPressedBackground { get { return MenuItemSelected; } }
+    }
+
+    class DarkMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public DarkMenuRenderer() : base(new DarkMenuColors()) { RoundedEdges = false; }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            var mi = e.Item as ToolStripMenuItem;
+            bool status = mi != null && !string.IsNullOrEmpty(mi.ShortcutKeyDisplayString) && e.Text == mi.ShortcutKeyDisplayString;
+            e.TextColor = !e.Item.Enabled ? Color.FromArgb(100, 106, 120) : status ? Theme.Muted : Theme.Text;
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            var r = e.ImageRectangle;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var pen = new Pen(Theme.Accent, 2f))
+                e.Graphics.DrawLines(pen, new[] {
+                    new PointF(r.X + r.Width * 0.22f, r.Y + r.Height * 0.52f),
+                    new PointF(r.X + r.Width * 0.42f, r.Y + r.Height * 0.72f),
+                    new PointF(r.X + r.Width * 0.78f, r.Y + r.Height * 0.30f) });
+        }
+
+        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+        {
+            e.ArrowColor = Theme.Muted;
+            base.OnRenderArrow(e);
+        }
+    }
+
     enum State { NotSetUp, Ready, Starting, Launcher, Running }
 
     class AccountRow : Control
@@ -706,7 +780,15 @@ namespace LastWarMulti
         const int Pad = 18, RowGap = 10;
 
         List<int> autoStart;
-        readonly FlatButton arrange = new FlatButton();
+        readonly FlatButton arrange = new FlatButton(), columnsBtn = new FlatButton(), startAll = new FlatButton();
+        readonly ToolTip tips = new ToolTip();
+
+        // Infobereich (Tray): der Launcher hat keine Taskleisten-Schaltflaeche.
+        public const string ShowEventName = "LastWarMultiLauncherShow";
+        readonly NotifyIcon tray = new NotifyIcon();
+        readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
+        EventWaitHandle showEvent;
+        bool allowShow, exiting, hinted, handleReady;
 
         void ArrangeAsync(int only)
         {
@@ -723,25 +805,28 @@ namespace LastWarMulti
             foreach (int wait in new[] { 8000, 20000 }) { Thread.Sleep(wait); try { WindowTool.Arrange(cfg, n); } catch { } }
         }
 
-        public MainForm() : this(null) { }
+        public MainForm() : this(null, false) { }
 
         /// <param name="start">Accounts, die nach dem Oeffnen automatisch starten (--start 1 2 ...).</param>
-        public MainForm(List<int> start)
+        /// <param name="hidden">Nur im Infobereich starten (--tray).</param>
+        public MainForm(List<int> start, bool hidden)
         {
             autoStart = start;
+            allowShow = !hidden;
             Text = "Last War Multi";
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = new Font("Segoe UI", 9.75f);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
+            ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(460, 300);
+            ClientSize = new Size(500, 300);
             DoubleBuffered = true;
             try { Icon = Icon.ExtractAssociatedIcon(Paths.Exe); } catch { }
 
             // Kopf
-            var header = new Panel { Location = new Point(0, 0), Size = new Size(460, 84), BackColor = Theme.Bg };
+            var header = new Panel { Location = new Point(0, 0), Size = new Size(500, 84), BackColor = Theme.Bg };
             header.Paint += PaintHeader;
             Controls.Add(header);
 
@@ -774,27 +859,227 @@ namespace LastWarMulti
             Controls.Add(help);
 
             var layout = new LinkLabel { Text = "Anordnung einstellen …", AutoSize = true, LinkColor = Theme.Muted, ActiveLinkColor = Theme.Accent, BackColor = Theme.Bg, LinkBehavior = LinkBehavior.HoverUnderline, Name = "layout" };
-            layout.LinkClicked += (s, e) => { if (LayoutDialog.Show(this, cfg)) { cfg.Save(); ArrangeAsync(0); } };
+            layout.LinkClicked += (s, e) => OpenLayout();
             Controls.Add(layout);
 
-            arrange.Text = "Fenster anordnen"; arrange.Size = new Size(150, 30);
+            arrange.Text = "Fenster anordnen"; arrange.Size = new Size(140, 30);
             arrange.Fill = Color.FromArgb(52, 57, 70); arrange.FillHover = Color.FromArgb(64, 70, 86);
             arrange.ForeColor = Theme.Text; arrange.BackColor = Theme.Bg;
             arrange.Click += (s, e) => ArrangeAsync(0);
             Controls.Add(arrange);
 
+            // Umschalter normal (3 Spalten) <-> Event (2 Spalten)
+            columnsBtn.Size = new Size(110, 30); columnsBtn.BackColor = Theme.Bg;
+            columnsBtn.Click += (s, e) => SetEvent(!cfg.Event);
+            Controls.Add(columnsBtn);
+            UpdateColumnsButton();
+
+            startAll.Text = "▶  Alle starten"; startAll.Height = 40; startAll.BackColor = Theme.Bg;
+            startAll.Font = new Font("Segoe UI Semibold", 10.5f);
+            startAll.Click += (s, e) => StartAll();
+            Controls.Add(startAll);
+
+            SetupTray();
             BuildRows();
             timer.Interval = 2500;
             timer.Tick += (s, e) => RefreshAsync(false);
             timer.Start();
-            Shown += (s, e) => RefreshAsync(true);
         }
 
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
             try { int on = 1; DwmSetWindowAttribute(Handle, 20, ref on, 4); } catch { } // dunkle Titelleiste
+            if (handleReady) return;
+            handleReady = true;
+            RefreshAsync(true);
+            // Zweiter Programmstart -> dieses Fenster aus dem Infobereich holen
+            try
+            {
+                showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+                new Thread(() =>
+                {
+                    while (true)
+                    {
+                        showEvent.WaitOne();
+                        try { BeginInvoke((Action)Surface); } catch { }
+                    }
+                }) { IsBackground = true }.Start();
+            }
+            catch { }
+        }
+
+        // ---- Infobereich
+        void SetupTray()
+        {
+            try { tray.Icon = new Icon(Icon, SystemInformation.SmallIconSize); } catch { tray.Icon = SystemIcons.Application; }
+            tray.Text = "Last War Multi";
+            trayMenu.Renderer = new DarkMenuRenderer();
+            trayMenu.ShowImageMargin = true;
+            trayMenu.Opening += (s, e) => { BuildTrayMenu(); e.Cancel = false; };
+            trayMenu.Items.Add("…"); // sonst oeffnet das Menue beim ersten Mal nicht
+            tray.ContextMenuStrip = trayMenu;
+            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) Surface(); };
+            tray.Visible = true;
+        }
+
+        static readonly Dictionary<Color, Bitmap> dots = new Dictionary<Color, Bitmap>();
+        static Bitmap DotImage(Color c)
+        {
+            Bitmap b;
+            if (dots.TryGetValue(c, out b)) return b;
+            b = new Bitmap(16, 16);
+            using (var g = Graphics.FromImage(b))
+            using (var br = new SolidBrush(c))
+            { g.SmoothingMode = SmoothingMode.AntiAlias; g.FillEllipse(br, 4, 4, 8, 8); }
+            dots[c] = b;
+            return b;
+        }
+
+        ToolStripMenuItem MenuItem(string text, Action click)
+        {
+            var it = new ToolStripMenuItem(text);
+            it.Click += (s, e) => click();
+            return it;
+        }
+
+        void BuildTrayMenu()
+        {
+            var m = trayMenu.Items;
+            m.Clear();
+            var open = MenuItem("Last War Multi öffnen", Surface);
+            open.Font = new Font(trayMenu.Font, FontStyle.Bold);
+            m.Add(open);
+            m.Add(new ToolStripSeparator());
+
+            var all = MenuItem("Alle starten", StartAll);
+            all.Enabled = AnyReady();
+            m.Add(all);
+            foreach (var row in rows)
+            {
+                var r = row;
+                var it = MenuItem(r.Title, () =>
+                {
+                    if (r.State == State.NotSetUp) Surface();
+                    OnStartClicked(r.Index);
+                });
+                it.Image = DotImage(r.Dot);
+                switch (r.State)
+                {
+                    case State.Running: it.ShortcutKeyDisplayString = "läuft"; break;
+                    case State.Starting: case State.Launcher: it.ShortcutKeyDisplayString = "startet …"; break;
+                    case State.NotSetUp: it.ShortcutKeyDisplayString = "einrichten"; break;
+                    default: it.ShortcutKeyDisplayString = "starten"; break;
+                }
+                it.Enabled = r.State == State.Ready || r.State == State.NotSetUp;
+                m.Add(it);
+            }
+            m.Add(new ToolStripSeparator());
+
+            m.Add(MenuItem("Fenster anordnen", () => ArrangeAsync(0)));
+            var normal = MenuItem(Config.ColText(cfg.ColumnsP[0]) + " (normal)", () => SetEvent(false));
+            normal.Checked = !cfg.Event;
+            var ev = MenuItem(Config.ColText(cfg.ColumnsP[1]) + " (Event)", () => SetEvent(true));
+            ev.Checked = cfg.Event;
+            m.Add(normal); m.Add(ev);
+            m.Add(MenuItem("Anordnung einstellen …", OpenLayout));
+            m.Add(new ToolStripSeparator());
+            m.Add(MenuItem("Beenden", ExitApp));
+        }
+
+        /// <summary>Fenster aus dem Infobereich holen und nach vorne bringen.</summary>
+        void Surface()
+        {
+            allowShow = true;
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            try { SetForegroundWindow(Handle); } catch { }
+        }
+
+        void HideToTray()
+        {
+            Hide();
+            if (hinted) return;
+            hinted = true;
+            tray.ShowBalloonTip(4000, "Last War Multi läuft weiter",
+                "Hier im Infobereich. Rechtsklick auf das Symbol für alle Aktionen, Beenden ebenfalls dort.", ToolTipIcon.None);
+        }
+
+        void ExitApp()
+        {
+            exiting = true;
+            tray.Visible = false;
+            Close();
+            Application.Exit();
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            if (!allowShow)
+            {
+                value = false;
+                if (!IsHandleCreated) CreateHandle(); // Status/Titel laufen auch versteckt
+            }
+            base.SetVisibleCore(value);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (WindowState == FormWindowState.Minimized) { HideToTray(); WindowState = FormWindowState.Normal; }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideToTray(); return; }
+            tray.Visible = false;
+            base.OnFormClosing(e);
+        }
+
+        // ---- Spalten-Umschalter und Anordnung
+        void UpdateColumnsButton()
+        {
+            columnsBtn.Text = "▥  " + Config.ColText(cfg.Columns);
+            bool ev = cfg.Event;
+            columnsBtn.Fill = ev ? Theme.Amber : Color.FromArgb(52, 57, 70);
+            columnsBtn.FillHover = ev ? Color.FromArgb(255, 210, 110) : Color.FromArgb(64, 70, 86);
+            columnsBtn.ForeColor = ev ? Color.FromArgb(24, 20, 14) : Theme.Text;
+            tips.SetToolTip(columnsBtn, ev
+                ? "Event-Modus aktiv. Klicken: zurück auf " + Config.ColText(cfg.ColumnsP[0])
+                : "Klicken: Event-Modus mit " + Config.ColText(cfg.ColumnsP[1]) + " (mehr Platz je Spiel)");
+            columnsBtn.Invalidate();
+        }
+
+        void SetEvent(bool on)
+        {
+            if (cfg.Event == on) return;
+            cfg.Event = on;
+            cfg.Save();
+            UpdateColumnsButton();
+            ArrangeAsync(0);
+        }
+
+        void OpenLayout()
+        {
+            Surface();
+            if (LayoutDialog.Show(this, cfg)) { cfg.Save(); UpdateColumnsButton(); ArrangeAsync(0); }
+        }
+
+        // ---- Alle starten
+        bool AnyReady()
+        {
+            foreach (var r in rows) if (r.State == State.Ready && !busy[r.Index]) return true;
+            return false;
+        }
+
+        void StartAll()
+        {
+            if (!File.Exists(Paths.Launcher)) { OnStartClicked(1); return; } // zeigt die Fehlermeldung einmal
+            foreach (var r in rows.ToArray())
+                if (r.State == State.Ready && !busy[r.Index]) OnStartClicked(r.Index);
         }
 
         void PaintHeader(object sender, PaintEventArgs e)
@@ -832,13 +1117,15 @@ namespace LastWarMulti
             list.Size = new Size(w, Math.Max(0, y - RowGap));
             list.ResumeLayout();
 
-            int footY = list.Bottom + 18;
-            countLabel.Text = "Anzahl Accounts: " + cfg.Count;
-            countLabel.SetBounds(Pad, footY, 170, 30);
-            minus.Location = new Point(Pad + 172, footY);
-            plus.Location = new Point(Pad + 208, footY);
+            startAll.SetBounds(Pad, list.Bottom + 14, w, 40);
+            int footY = startAll.Bottom + 16;
+            countLabel.Text = "Accounts: " + cfg.Count;
+            countLabel.SetBounds(Pad, footY, 96, 30);
+            minus.Location = new Point(Pad + 98, footY);
+            plus.Location = new Point(Pad + 134, footY);
             minus.Enabled = cfg.Count > 1; plus.Enabled = cfg.Count < Accounts.Max;
             arrange.Location = new Point(ClientSize.Width - Pad - arrange.Width, footY);
+            columnsBtn.Location = new Point(arrange.Left - 8 - columnsBtn.Width, footY);
             var help = Controls["help"];
             help.Location = new Point(ClientSize.Width - Pad - help.PreferredSize.Width, footY + 44);
             Controls["layout"].Location = new Point(Pad - 2, footY + 44);
@@ -938,6 +1225,13 @@ namespace LastWarMulti
                 row.Button.ForeColor = secondary ? Theme.Text : Color.FromArgb(24, 20, 14);
                 row.Invalidate();
             }
+
+            int running = 0;
+            foreach (var row in rows) if (row.State == State.Running) running++;
+            startAll.Enabled = AnyReady();
+            startAll.Text = running > 0 && running == rows.Count ? "✓  Alle laufen" : "▶  Alle starten";
+            string tip = "Last War Multi · " + running + " von " + rows.Count + " laufen" + (cfg.Event ? " · Event" : "");
+            tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         }
 
         // ---- Starten
@@ -949,6 +1243,7 @@ namespace LastWarMulti
 
             if (row.State == State.NotSetUp)
             {
+                Surface();
                 if (MessageBox.Show(this,
                     "Für Account " + n + " wird ein eigener Windows-Benutzer \"" + user + "\" angelegt.\n\n" +
                     "Du bestätigst gleich eine Administrator-Abfrage und vergibst im Fenster ein Passwort.\n" +
@@ -960,11 +1255,13 @@ namespace LastWarMulti
 
             if (!File.Exists(Paths.Launcher))
             {
+                Surface();
                 MessageBox.Show(this, "Last War ist nicht unter\n" + Paths.GameRoot + "\ninstalliert.", "Last War Multi", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             if (n > 1 && !Accounts.HasGameAccess(user))
             {
+                Surface();
                 if (MessageBox.Show(this, user + " hat keinen Zugriff mehr auf den Spielordner (z. B. nach einem Update).\n\nJetzt neu einrichten? Der Benutzer und sein Login bleiben erhalten.",
                     "Zugriff fehlt", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) RunSetup(user, n);
                 return;
@@ -1003,6 +1300,7 @@ namespace LastWarMulti
                     if (error != null)
                     {
                         startingUntil[n] = DateTime.MinValue;
+                        Surface();
                         MessageBox.Show(this, error, "Account " + n + " starten", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }
                     RefreshAsync(false);
@@ -1101,7 +1399,7 @@ namespace LastWarMulti
         {
             using (var f = new Form())
             {
-                f.Text = "Anordnung der Spielfenster"; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MinimizeBox = false; f.MaximizeBox = false;
+                f.Text = "Anordnung der Spielfenster – " + (cfg.Event ? "Event-Modus" : "Normal"); f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MinimizeBox = false; f.MaximizeBox = false;
                 f.StartPosition = FormStartPosition.CenterParent; f.ShowInTaskbar = false;
                 f.BackColor = Theme.Bg; f.ForeColor = Theme.Text; f.Font = new Font("Segoe UI", 9.75f);
                 int y = 16;
